@@ -23,6 +23,11 @@ public configurable AppRoles authorizedRoles = ?;
 configurable TokenValidatorConfig tokenValidatorConfig = ?;
 configurable boolean isTokenValidatorEnabled = true;
 
+# Emails of users who get the sales preview privilege regardless of their roles, comma separated.
+# Empty (the default) adds no one. Can be set through the environment variable
+# BAL_CONFIG_VAR_WSO2_PITSTOP_AUTHORIZATION_PREVIEWUSERS.
+public configurable string previewUsers = "";
+
 final jwt:ValidatorConfig & readonly jwtConfig = {
     issuer: tokenValidatorConfig.issuer,
     audience: audienceOf(tokenValidatorConfig.audience),

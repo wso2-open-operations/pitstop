@@ -18,8 +18,8 @@ import pitstop.authorization;
 
 import ballerina/test;
 
-// Who gets the sales preview privilege: only a member of the configured preview role. Another role, such as the admin role, never
-// stands in for it, and a deployment that leaves the role unset gives it to no one.
+// Who gets the sales preview privilege: a member of any configured preview role, or a user whose email is in the configured preview
+// users. Another role, such as the admin role, never stands in for it, and a deployment that leaves both unset gives it to no one.
 
 @test:Config {}
 function previewRoleMemberGetsPreview() {
@@ -52,4 +52,45 @@ function unsetPreviewRoles() returns map<[string]> => {
 function unsetPreviewRoleMatchesNoOne(string previewRole) {
     test:assertFalse(authorization:isPreviewRoleMember(previewRole, ["everyone", ""]));
     test:assertFalse(authorization:isPreviewRoleMember(previewRole, []));
+}
+
+@test:Config {}
+function anyOfSeveralPreviewRolesGetsPreview() {
+    test:assertTrue(authorization:isPreviewRoleMember("preview-a,preview-b", ["everyone", "preview-b"]));
+    test:assertTrue(authorization:isPreviewRoleMember("preview-a,preview-b", ["preview-a"]));
+}
+
+@test:Config {}
+function previewRoleListIgnoresSpacesAndEmptyItems() {
+    test:assertTrue(authorization:isPreviewRoleMember(" preview-a , ,preview-b,", ["preview-b"]));
+    test:assertFalse(authorization:isPreviewRoleMember(" , ,", ["everyone", ""]));
+}
+
+@test:Config {}
+function noneOfSeveralPreviewRolesDoesNotGetPreview() {
+    test:assertFalse(authorization:isPreviewRoleMember("preview-a,preview-b", ["everyone", "preview-c"]));
+}
+
+@test:Config {}
+function listedPreviewUserGetsPreview() {
+    test:assertTrue(authorization:isPreviewUser("a@example.com,b@example.com", "b@example.com"));
+}
+
+@test:Config {}
+function previewUserEmailIsMatchedIgnoringCaseAndSpaces() {
+    test:assertTrue(authorization:isPreviewUser(" A@Example.com , b@example.com", "a@EXAMPLE.com"));
+    test:assertTrue(authorization:isPreviewUser("a@example.com", " a@example.com "));
+}
+
+@test:Config {}
+function unlistedPreviewUserDoesNotGetPreview() {
+    test:assertFalse(authorization:isPreviewUser("a@example.com,b@example.com", "c@example.com"));
+    test:assertFalse(authorization:isPreviewUser("a@example.com", "xa@example.com"));
+}
+
+@test:Config {}
+function unsetPreviewUsersMatchNoOne() {
+    test:assertFalse(authorization:isPreviewUser("", "a@example.com"));
+    test:assertFalse(authorization:isPreviewUser(" , ", ""));
+    test:assertFalse(authorization:isPreviewUser("a@example.com", ""));
 }

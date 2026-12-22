@@ -32,24 +32,64 @@ public isolated function hasPermission(string[] requiredRoles, string[] userRole
     return requiredRoles.every(role => userRolesReadOnly.indexOf(role) !is ());
 }
 
-# Check whether the user is a member of the given sales preview role.
-# Only an explicit membership counts, admins do not get preview access implicitly.
-# An unset (empty or blank) preview role never matches anyone.
+# Split a comma separated config value into trimmed, non-empty items.
 #
-# + previewRole - The configured preview role name
-# + userRoles - Groups of the user
-# + return - True if the preview role is set and the user belongs to it
-public isolated function isPreviewRoleMember(string previewRole, string[] userRoles) returns boolean {
-    string role = previewRole.trim();
-    return role != "" && hasPermission([role], userRoles);
+# + value - Comma separated value, for example "a, b,,c"
+# + return - The items, empty when the value is empty or blank
+isolated function splitList(string value) returns string[] {
+    string[] items = [];
+    foreach string item in re `,`.split(value) {
+        string trimmed = item.trim();
+        if trimmed != "" {
+            items.push(trimmed);
+        }
+    }
+    return items;
 }
 
-# Check whether the user is a member of the configured sales preview role.
+# Check whether the user is a member of any of the given sales preview roles.
+# Only an explicit membership counts, admins do not get preview access implicitly.
+# An unset (empty or blank) preview role list never matches anyone.
+#
+# + previewRoles - The configured preview role names, comma separated
+# + userRoles - Groups of the user
+# + return - True if at least one preview role is set and the user belongs to one of them
+public isolated function isPreviewRoleMember(string previewRoles, string[] userRoles) returns boolean {
+    foreach string role in splitList(previewRoles) {
+        if hasPermission([role], userRoles) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# Check whether the email is in the given list of preview users. Emails are compared ignoring case.
+# An unset (empty or blank) list never matches anyone.
+#
+# + previewUsers - The configured preview user emails, comma separated
+# + userEmail - Email of the user
+# + return - True if the email is in the list
+public isolated function isPreviewUser(string previewUsers, string userEmail) returns boolean {
+    string email = userEmail.trim().toLowerAscii();
+    if email == "" {
+        return false;
+    }
+    foreach string item in splitList(previewUsers) {
+        if item.toLowerAscii() == email {
+            return true;
+        }
+    }
+    return false;
+}
+
+# Check whether the user gets the sales preview privilege, either through membership of a configured
+# preview role or because their email is in the configured preview users list.
 #
 # + userRoles - Groups of the user
-# + return - True if the preview role is configured and the user belongs to it
-public isolated function hasPreviewAccess(string[] userRoles) returns boolean {
-    return isPreviewRoleMember(authorizedRoles.previewRole, userRoles);
+# + userEmail - Email of the user
+# + return - True if the user is a preview role member or a listed preview user
+public isolated function hasPreviewAccess(string[] userRoles, string userEmail) returns boolean {
+    return isPreviewRoleMember(authorizedRoles.previewRole, userRoles) || isPreviewUser(previewUsers, userEmail);
 }
 
 # Check if the requesting user has admin access.

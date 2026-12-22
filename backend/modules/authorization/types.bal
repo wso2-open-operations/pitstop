@@ -65,7 +65,8 @@ public type AppRoles record {|
     string employeeRole;
     # Analytics viewer role name
     string analyticsViewerRole;
-    # Sales preview role name. Empty (the default) disables the preview privilege for everyone
+    # Sales preview role names, comma separated. Members of any of them get the preview privilege.
+    # Empty (the default) disables role based preview access for everyone
     string previewRole = "";
 |};
 

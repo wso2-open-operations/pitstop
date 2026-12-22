@@ -57,10 +57,17 @@
     adminRole = "<Asgardeo role mapped to this application role>"
     employeeRole  = "<Asgardeo role mapped to this application role>"
     analyticsViewerRole = "<Asgardeo role that can only view the analytics dashboard>"
-    # Optional. Asgardeo role whose members get the sales preview privilege. Admins do not get it implicitly.
-    # Leave out or set to "" to disable.
-    previewRole = "<Asgardeo role for users who can see preview features>"
+    # Optional. Asgardeo role(s) whose members get the sales preview privilege, comma separated
+    # (for example "preview-a,preview-b"). Admins do not get it implicitly. Leave out or set to "" to disable.
+    previewRole = "<Asgardeo role(s) for users who can see preview features>"
+
+# Optional. Emails of individual users who also get the sales preview privilege, comma separated and
+# compared ignoring case. Leave out or set to "" to add no one.
+[sample_app.authorization]
+    previewUsers = "<user1@example.com,user2@example.com>"
 ```
+
+`previewUsers` can also be set with the environment variable `BAL_CONFIG_VAR_WSO2_PITSTOP_AUTHORIZATION_PREVIEWUSERS`.
 
 ## Execute
 
