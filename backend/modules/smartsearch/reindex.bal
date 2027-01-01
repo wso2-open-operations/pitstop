@@ -495,8 +495,9 @@ isolated function sendForReindex(int contentId, boolean wasIndexed, string? requ
 
         database:IndexingInfo?|error current = database:getIndexingInfo(contentId);
         if current is error {
+            // A database problem says nothing about the item, so it is tried again later, like an unreachable service.
             log:printWarn("Smart Search: could not look up content to index again", current, contentId = contentId);
-            return {outcome: "skipped"};
+            return {outcome: "unreachable"};
         }
         if current is () {
             return {outcome: "skipped"};
