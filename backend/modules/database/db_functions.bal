@@ -486,27 +486,6 @@ public isolated function getReindexCandidates(int afterContentId, int startedAt,
         select row;
 }
 
-# Claim one indexed content item for being indexed again, if the run has not done it yet.
-#
-# + contentId - The content
-# + startedAt - When the run began, in Unix seconds
-# + return - True if this call claimed it, false if it was already done (or gone), or an error
-public isolated function claimReindexItem(int contentId, int startedAt) returns boolean|error {
-    sql:ExecutionResult result = check dbClient->execute(claimReindexItemQuery(contentId, startedAt));
-    int? changed = result.affectedRowCount;
-    return changed is int && changed == 1;
-}
-
-# Give a claimed item back, with the indexed time it had, because it could not be sent after all.
-#
-# + contentId - The content
-# + previousIndexedAt - The time it was last indexed before it was claimed, in Unix seconds
-# + startedAt - When the run began, in Unix seconds
-# + return - Error, if any
-public isolated function releaseReindexClaim(int contentId, int previousIndexedAt, int startedAt) returns error? {
-    _ = check dbClient->execute(releaseReindexClaimQuery(contentId, previousIndexedAt, startedAt));
-}
-
 # Get content that failed to index.
 #
 # + return - The list, or an error

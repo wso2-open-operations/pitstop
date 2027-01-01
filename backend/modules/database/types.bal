@@ -297,7 +297,7 @@ public type ReindexRunState record {|
 # + contentSubtype - Subtype of the content, when set
 # + contentLink - The content's link, empty when it has none
 # + transcriptLink - The content's transcript or info link, when set
-# + indexedAt - When it was last confirmed indexed, in Unix seconds, when it was (nothing when never tried, or failed)
+# + indexedAt - When it was last confirmed indexed, in Unix seconds, when it was (nothing when never tried, or failed): tells whether it had an entry
 public type ReindexCandidate record {|
     @sql:Column {name: "content_id"}
     int contentId;

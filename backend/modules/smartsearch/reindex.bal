@@ -326,7 +326,7 @@ isolated function runReindexInBackground(string? requestedBy, int startedAt, str
     if result is error {
         log:printError("Smart Search: indexing everything again failed unexpectedly", result);
     }
-    giveBackUnfinished(inFlight, startedAt);
+    giveBackUnfinished(inFlight);
     ReindexProgress? progress = currentReindexProgress();
     if progress is ReindexProgress {
         log:printInfo(string `Smart Search: indexing everything again finished, ${progress.done} of ${progress.total} `
@@ -390,7 +390,7 @@ isolated function runReindexLoop(string? requestedBy, int startedAt, string owne
             int contentId = candidate.contentId;
             // Sending can take a while (it may wait for the lock an admin's edit holds), so the other copies are told this one is alive.
             giveSignOfLife(owner);
-            ReindexSendResult sent = sendForReindex(contentId, candidate.indexedAt, requestedBy, startedAt);
+            ReindexSendResult sent = sendForReindex(contentId, candidate.indexedAt is int, requestedBy);
             giveSignOfLife(owner);
             ReindexSent outcome = sent.outcome;
             if outcome == "refused" {
@@ -401,14 +401,13 @@ isolated function runReindexLoop(string? requestedBy, int startedAt, string owne
                     contactFailures = 0;
                     failReindexedItem(contentId, reason);
                 } else {
-                    giveBackClaim(contentId, candidate.indexedAt, startedAt);
+                    giveBackReservation(contentId);
                     outcome = "unreachable";
                 }
             }
             if outcome == "sent" {
                 contactFailures = 0;
-                inFlight[contentId.toString()] = {contentId, sentAt: time:utcNow(), generation: sent.generation,
-                    previousIndexedAt: candidate.indexedAt};
+                inFlight[contentId.toString()] = {contentId, sentAt: time:utcNow(), generation: sent.generation};
             } else if outcome == "unreachable" {
                 // Not lost: it goes back to the front, and is tried again once the service has had time to come back.
                 queue.unshift(candidate);
@@ -481,15 +480,16 @@ isolated function runReindexLoop(string? requestedBy, int startedAt, string owne
 }
 
 # Sends one item to be indexed again, over its old copy. Shares reindexRuns with an admin's edit and retry, so it never
-# overlaps one, and reads the item again just before, so an edit made since is indexed as it now is.
+# overlaps one, and reads the item again just before, so an edit made since is indexed as it now is. Nothing is written about the
+# item here: its indexed date moves only once the new version is confirmed stored. What was not indexed is reserved, as any index
+# run does, which lists it as in progress; what was indexed is not, because the job that watches reserved items would take its old
+# entry for the new one and stamp the date early.
 #
 # + contentId - The content to index again
-# + previousIndexedAt - When it was confirmed indexed before the run, in Unix seconds, or nothing when it was not indexed
+# + wasIndexed - Whether it was confirmed indexed before the run
 # + requestedBy - Email of the admin who started the run, for the logs
-# + startedAt - When the run began, in Unix seconds
 # + return - How it went, and the number the service gave the job when it was accepted
-isolated function sendForReindex(int contentId, int? previousIndexedAt, string? requestedBy, int startedAt)
-        returns ReindexSendResult {
+isolated function sendForReindex(int contentId, boolean wasIndexed, string? requestedBy) returns ReindexSendResult {
     lock {
         reindexRuns += 1;
 
@@ -510,15 +510,7 @@ isolated function sendForReindex(int contentId, int? previousIndexedAt, string? 
         if ingestClient is error {
             return {outcome: "unreachable"};
         }
-        // Claimed first, so it is not done twice in this run. What was indexed has its indexed time moved to now, which holds even
-        // across copies of the backend. What was not indexed is reserved, as any index run does, which also lists it as in progress.
-        boolean|error claimed = previousIndexedAt is int
-            ? database:claimReindexItem(contentId, startedAt) : reserveForBackfill(contentId);
-        if claimed is error {
-            log:printWarn("Smart Search: could not claim content to index it again", claimed, contentId = contentId);
-            return {outcome: "unreachable"};
-        }
-        if !claimed {
+        if !wasIndexed && !reserveForBackfill(contentId) {
             return {outcome: "skipped"};
         }
         DriveLinkIngestRequest payload = {
@@ -533,7 +525,7 @@ isolated function sendForReindex(int contentId, int? previousIndexedAt, string? 
         if response is http:ClientError {
             log:printWarn("Smart Search: could not reach the indexing service to index content again", response,
                     contentId = contentId);
-            giveBackClaim(contentId, previousIndexedAt, startedAt);
+            giveBackReservation(contentId);
             return {outcome: "unreachable"};
         }
         if response.statusCode >= 200 && response.statusCode < 300 {
@@ -547,13 +539,13 @@ isolated function sendForReindex(int contentId, int? previousIndexedAt, string? 
             }
             log:printWarn("Smart Search: the indexing service did not say which job it started, treating it as not reached",
                     contentId = contentId);
-            giveBackClaim(contentId, previousIndexedAt, startedAt);
+            giveBackReservation(contentId);
             return {outcome: "unreachable"};
         }
         // The service turns an item away itself (400: the file is too big, can't be read or is not shared; 502: Drive could not
         // be asked), with a JSON answer that has a "detail", and saves why. Any other answer says nothing about this item (a login
-        // problem, a gateway in between that answers 502 while the service restarts), so it is given back and counted as the
-        // service not being reachable, which stops the run if it keeps happening.
+        // problem, a gateway in between that answers 502 while the service restarts), so it is counted as the service not being
+        // reachable, which stops the run if it keeps happening.
         if response.statusCode == 400 || response.statusCode == 502 {
             json|error body = response.getJsonPayload();
             if body is map<json> && body.hasKey("detail") {
@@ -562,26 +554,16 @@ isolated function sendForReindex(int contentId, int? previousIndexedAt, string? 
         }
         log:printWarn(string `Smart Search: the indexing service answered ${response.statusCode} to indexing content again`,
                 contentId = contentId);
-        giveBackClaim(contentId, previousIndexedAt, startedAt);
+        giveBackReservation(contentId);
         return {outcome: "unreachable"};
     }
 }
 
-# Gives a claimed item back, because it was not sent after all: what was indexed gets back the time it was indexed, and what was not
-# indexed is no longer reserved.
+# Gives an item back that was not sent after all: what was not indexed is no longer reserved. (What was indexed was never reserved.)
 #
 # + contentId - The content
-# + previousIndexedAt - When it was confirmed indexed before the run, in Unix seconds, or nothing when it was not indexed
-# + startedAt - When the run began, in Unix seconds
-isolated function giveBackClaim(int contentId, int? previousIndexedAt, int startedAt) {
-    if previousIndexedAt is () {
-        releaseBackfillReservation(contentId);
-        return;
-    }
-    error? released = database:releaseReindexClaim(contentId, previousIndexedAt, startedAt);
-    if released is error {
-        log:printWarn("Smart Search: could not give content back after it was not sent", released, contentId = contentId);
-    }
+isolated function giveBackReservation(int contentId) {
+    releaseBackfillReservation(contentId);
 }
 
 # Why the search service says an item failed to index, when it does.
@@ -601,16 +583,15 @@ isolated function readReindexFailure(int contentId) returns string? {
     return status.errorMessage;
 }
 
-# Hands back every item still in progress when the run ended, however it ended. Nothing is known about how they went, so what was
-# indexed gets back the time it had, and it shows again as not done; what was not indexed is no longer reserved. Their jobs may still
-# finish on their own.
+# Hands back every item still in progress when the run ended, however it ended. Nothing is known about how they went, so nothing is
+# changed about them: they keep the indexed date they had, and show again as not done; what was not indexed is no longer reserved.
+# Their jobs may still finish on their own.
 #
 # + inFlight - The items sent and not yet finished
-# + startedAt - When the run began, in Unix seconds
-isolated function giveBackUnfinished(map<ReindexItem> inFlight, int startedAt) {
+isolated function giveBackUnfinished(map<ReindexItem> inFlight) {
     foreach ReindexItem item in inFlight.toArray() {
         log:printWarn(string `Smart Search: the run ended while content ${item.contentId} was still being indexed, handing it back`);
-        giveBackClaim(item.contentId, item.previousIndexedAt, startedAt);
+        giveBackReservation(item.contentId);
         _ = inFlight.remove(item.contentId.toString());
     }
 }
@@ -625,8 +606,8 @@ isolated function markReindexDone(int contentId) {
                 contentId = contentId);
     }
     releaseBackfillReservation(contentId);
-    // What was indexed before had its indexed time moved to now when the run claimed it; this is what marks what was not. If it fails,
-    // the item is still indexed, and the regular check that confirms indexed content marks it later.
+    // The indexed date moves here, and only here: the new version is stored. If this fails, the item is still indexed, and the regular
+    // check that confirms indexed content marks it later.
     error? markError = database:setSmartSearchIndexedAt(contentId);
     if markError is error {
         log:printWarn("Smart Search: could not refresh the time content was indexed again", markError, contentId = contentId);

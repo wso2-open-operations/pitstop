@@ -281,12 +281,10 @@ type RunningDocuments record {|
 # + contentId - The content's id
 # + sentAt - When it was sent
 # + generation - The number its job was given when the service accepted it
-# + previousIndexedAt - When it was confirmed indexed before the run, in Unix seconds, or nothing when it was not indexed
 type ReindexItem record {|
     int contentId;
     time:Utc sentAt;
     int generation;
-    int? previousIndexedAt;
 |};
 
 # How sending one item went: accepted, turned away by the service (which saves why), left out because there is nothing to index,

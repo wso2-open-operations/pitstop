@@ -1670,31 +1670,6 @@ isolated function getReindexCandidatesQuery(int afterContentId, int startedAt, i
     LIMIT ${pageSize}
 `;
 
-# Query that claims one indexed content item for being indexed again, by moving the time it was indexed to now, but only if the
-# run has not done it yet. Whoever changes a row is the one that indexes it, so the same item is never indexed twice in a run.
-#
-# + contentId - The content
-# + startedAt - When the run began, in Unix seconds
-# + return - SQL parameterized query
-isolated function claimReindexItemQuery(int contentId, int startedAt) returns sql:ParameterizedQuery => `
-    UPDATE content SET smart_search_indexed_at = CURRENT_TIMESTAMP, updated_on = updated_on
-    WHERE content_id = ${contentId} AND is_deleted = false AND smart_search_indexed_at IS NOT NULL
-        AND smart_search_indexed_at < FROM_UNIXTIME(${startedAt})
-`;
-
-# Query that gives a claimed item back, with the indexed time it had, when it could not be sent after all. Only what is still as
-# the claim left it is given back: an item indexed by someone else since keeps its newer time.
-#
-# + contentId - The content
-# + previousIndexedAt - The time it was last indexed before it was claimed, in Unix seconds
-# + startedAt - When the run began, in Unix seconds
-# + return - SQL parameterized query
-isolated function releaseReindexClaimQuery(int contentId, int previousIndexedAt, int startedAt)
-        returns sql:ParameterizedQuery => `
-    UPDATE content SET smart_search_indexed_at = FROM_UNIXTIME(${previousIndexedAt}), updated_on = updated_on
-    WHERE content_id = ${contentId} AND smart_search_indexed_at >= FROM_UNIXTIME(${startedAt})
-`;
-
 # Query to get content that failed to index.
 #
 # + return - SQL parameterized query
