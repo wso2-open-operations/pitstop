@@ -311,6 +311,8 @@ def store_chunks_if_current(
                         cur.execute(queries.UPSERT_DOCUMENT_SOURCE, (document_id, source_link, source_version))
                     else:
                         cur.execute(queries.DELETE_DOCUMENT_SOURCE, (document_id,))
+                    # In the same transaction, so it is there only if the pieces are.
+                    cur.execute(queries.UPSERT_COMPLETION, (document_id, generation))
             return True
         except psycopg.Error as error:
             last_error = error
@@ -417,6 +419,56 @@ def list_document_ids() -> list[str]:
         return [row[0] for row in conn.execute(queries.LIST_DOCUMENT_IDS).fetchall()]
 
 
+def running_index_jobs(document_ids: list[str], stale_after_seconds: float) -> list[str]:
+    """Which of these documents have an index job running right now, on any copy of the service. A job that stopped
+    refreshing its mark is not counted: it died. Read-only."""
+    if not document_ids:
+        return []
+    _ensure_schema()
+    with _pool.connection() as conn:
+        rows = conn.execute(queries.RUNNING_INDEX_JOBS, (document_ids, stale_after_seconds)).fetchall()
+    return [row[0] for row in rows]
+
+
+def completed_index_jobs(generations: dict[str, int]) -> list[str]:
+    """Which of these documents have a stored version from the generation given for them, or a newer one: the job for that
+    generation (or a later one) really finished storing. Read-only."""
+    if not generations:
+        return []
+    _ensure_schema()
+    ids = list(generations)
+    with _pool.connection() as conn:
+        rows = conn.execute(queries.COMPLETED_INDEX_JOBS, (ids, [generations[i] for i in ids])).fetchall()
+    return [row[0] for row in rows]
+
+
+def interrupted_index_jobs(
+    document_ids: list[str], stale_after_seconds: float, generations: Optional[dict[str, int]] = None
+) -> list[str]:
+    """Which of these documents had an index job that died, on any copy of the service: its mark is still there but stopped
+    being refreshed, so the service restarted or ran out of memory mid-job. For a document with a generation in `generations`,
+    only a mark of that generation or a later one counts, so the leftover mark of an older job is not taken for the death of a
+    newer one that has not started yet. Read-only."""
+    if not document_ids:
+        return []
+    _ensure_schema()
+    asked = generations or {}
+    ids = list(asked)
+    with _pool.connection() as conn:
+        rows = conn.execute(
+            queries.INTERRUPTED_INDEX_JOBS, (ids, [asked[i] for i in ids], document_ids, stale_after_seconds)
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def index_totals() -> tuple[int, int]:
+    """How many documents have indexed pieces, and how many pieces there are in all. Read-only."""
+    _ensure_schema()
+    with _pool.connection() as conn:
+        documents, chunks = conn.execute(queries.INDEX_TOTALS).fetchone()
+    return int(documents), int(chunks)
+
+
 def delete_document(document_id: str) -> bool:
     """Removes every chunk belonging to one Pitstop content item, and claims a new generation in the same
     transaction - so an index job that started earlier, on any copy of the service, discards its work
@@ -433,6 +485,8 @@ def delete_document(document_id: str) -> bool:
                 conn.execute(queries.CLAIM_GENERATION, (document_id,))
                 conn.execute(queries.CLEAR_INDEX_JOB, (document_id,))
                 conn.execute(queries.DELETE_DOCUMENT_SOURCE, (document_id,))
+                # Nothing is stored any more, so no version is.
+                conn.execute(queries.DELETE_COMPLETION, (document_id,))
                 return conn.execute(queries.DELETE_BY_DOCUMENT_ID, (document_id,)).rowcount > 0
         except psycopg.Error as error:
             last_error = error

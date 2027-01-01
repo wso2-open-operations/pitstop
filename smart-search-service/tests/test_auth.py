@@ -104,6 +104,8 @@ def test_a_call_without_a_token_is_refused_on_user_routes(method, path):
         ("POST", "/documents/123/source-check"),
         ("DELETE", "/documents/123"),
         ("POST", "/ingest-drive-link"),
+        ("GET", "/index-stats"),
+        ("POST", "/documents/running"),
     ],
 )
 def test_the_admin_routes_let_the_backends_own_jobs_in_without_a_token(method, path):
@@ -118,6 +120,9 @@ def test_the_admin_routes_let_the_backends_own_jobs_in_without_a_token(method, p
         ("GET", "/documents/123/status/"),
         ("DELETE", "/documents/123/extra"),
         ("GET", "/ingest-drive-link"),
+        ("POST", "/index-stats"),
+        ("GET", "/documents/running"),
+        ("POST", "/documents/running/"),
     ],
 )
 def test_a_near_miss_of_an_admin_route_still_needs_a_token(method, path):
@@ -134,6 +139,8 @@ def test_an_employee_may_use_the_user_routes_but_not_the_admin_ones():
     assert check("GET", "/documents", token) == 403
     assert check("DELETE", "/documents/123", token) == 403
     assert check("POST", "/ingest-drive-link", token) == 403
+    assert check("GET", "/index-stats", token) == 403
+    assert check("POST", "/documents/running", token) == 403
 
 
 def test_an_admin_may_use_every_route():
@@ -141,6 +148,8 @@ def test_an_admin_may_use_every_route():
     assert check("GET", "/search", token) == 200
     assert check("POST", "/ingest-drive-link", token) == 200
     assert check("DELETE", "/documents/123", token) == 200
+    assert check("GET", "/index-stats", token) == 200
+    assert check("POST", "/documents/running", token) == 200
 
 
 @pytest.mark.parametrize("groups", [[], ["some-other-group"], ["something", "else"]])

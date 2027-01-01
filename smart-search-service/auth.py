@@ -47,6 +47,9 @@ _ADMIN_ROUTES = (
     ("POST", re.compile(r"^/documents/[0-9]+/source-check$")),
     ("DELETE", re.compile(r"^/documents/[0-9]+$")),
     ("POST", re.compile(r"^/ingest-drive-link$")),
+    # Read-only, for a run of indexing everything again: how big the index is, and which documents are being indexed.
+    ("GET", re.compile(r"^/index-stats$")),
+    ("POST", re.compile(r"^/documents/running$")),
 )
 
 # Admin-only routes that are never called without a user: writing or summarising for a journey costs model calls, and checking one reads

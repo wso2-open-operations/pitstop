@@ -82,6 +82,86 @@ paths:
                 - documentIds
                 type: object
                 title: Response List Documents Endpoint Documents Get
+  /index-stats:
+    get:
+      summary: Index Stats Endpoint
+      description: How big the index is and how fast this service embeds, so the backend
+        can tell an admin roughly how long indexing everything again will take. Read-only.
+      operationId: index_stats_endpoint_index_stats_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  documents:
+                    type: integer
+                  chunks:
+                    type: integer
+                  embedSpacingSeconds:
+                    type: number
+                  workers:
+                    type: integer
+                  completions:
+                    type: boolean
+                required:
+                - documents
+                - chunks
+                - embedSpacingSeconds
+                - workers
+                - completions
+                type: object
+                title: Response Index Stats Endpoint Index Stats Get
+  /documents/running:
+    post:
+      summary: Running Documents Endpoint
+      description: Which of the given documents have an index job running right now,
+        which had one that died (the service restarted or ran out of memory mid-job),
+        and which have really stored the version their job was meant to (completed,
+        judged by the generation given for each). An indexed document stays indexed
+        while it is indexed again, so its status alone can't say when that has finished
+        or that it was cut short; this can. Read-only.
+      operationId: running_documents_endpoint_documents_running_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunningDocumentsRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  running:
+                    items:
+                      type: string
+                    type: array
+                  interrupted:
+                    items:
+                      type: string
+                    type: array
+                  completed:
+                    items:
+                      type: string
+                    type: array
+                required:
+                - running
+                - interrupted
+                - completed
+                type: object
+                title: Response Running Documents Endpoint Documents Running Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /documents/{document_id}:
     delete:
       summary: Delete Document Endpoint
@@ -422,6 +502,28 @@ components:
       required:
       - driveLink
       title: IngestDriveLinkRequest
+    RunningDocumentsRequest:
+      properties:
+        documentIds:
+          items:
+            type: string
+            maxLength: 20
+            pattern: ^[0-9]+$
+          type: array
+          maxItems: 200
+          title: Documentids
+        generations:
+          additionalProperties:
+            type: integer
+            minimum: 1
+            maximum: 9223372036854775807
+          type: object
+          maxProperties: 200
+          title: Generations
+      type: object
+      required:
+      - documentIds
+      title: RunningDocumentsRequest
     SourceCheckRequest:
       properties:
         link:

@@ -58,6 +58,14 @@ CREATE TABLE IF NOT EXISTS document_sources (
     version TEXT NOT NULL,
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- The newest version of each document that was really stored, written in the same transaction as its pieces. A job that was
+-- accepted but died before storing leaves no note, which is how a lost job is told from a finished one.
+CREATE TABLE IF NOT EXISTS index_completions (
+    document_id TEXT PRIMARY KEY,
+    generation BIGINT NOT NULL,
+    completed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 """
 
 CLAIM_GENERATION = """
@@ -126,6 +134,39 @@ LIMIT %s
 DOCUMENT_EXISTS = "SELECT 1 FROM chunks WHERE document_id = %s LIMIT 1"
 
 LIST_DOCUMENT_IDS = "SELECT DISTINCT document_id FROM chunks"
+
+# Which of the given documents have an index job that is still alive. A job whose mark stopped being refreshed died with the service.
+RUNNING_INDEX_JOBS = """
+SELECT document_id FROM index_jobs
+WHERE document_id = ANY(%s::text[]) AND heartbeat_at >= now() - make_interval(secs => %s::double precision)
+"""
+
+# The ones whose job stopped refreshing its mark: it died with the service, and will never finish. For a document the caller
+# gave a generation for, only a mark of that generation or a later one counts: the mark of an older job that died says nothing
+# about a newer job that has not started yet.
+INTERRUPTED_INDEX_JOBS = """
+SELECT j.document_id FROM index_jobs j
+LEFT JOIN unnest(%s::text[], %s::bigint[]) AS w(document_id, generation) ON w.document_id = j.document_id
+WHERE j.document_id = ANY(%s::text[])
+  AND j.heartbeat_at < now() - make_interval(secs => %s::double precision)
+  AND (w.generation IS NULL OR j.generation >= w.generation)
+"""
+
+INDEX_TOTALS = "SELECT COUNT(DISTINCT document_id), COUNT(*) FROM chunks"
+
+UPSERT_COMPLETION = """
+INSERT INTO index_completions (document_id, generation, completed_at) VALUES (%s, %s, now())
+ON CONFLICT (document_id) DO UPDATE SET generation = GREATEST(index_completions.generation, EXCLUDED.generation), completed_at = now()
+"""
+
+DELETE_COMPLETION = "DELETE FROM index_completions WHERE document_id = %s"
+
+# Which documents have a stored version at or after the generation asked about: the version that job was meant to store, or a newer one.
+COMPLETED_INDEX_JOBS = """
+SELECT c.document_id FROM index_completions c
+JOIN unnest(%s::text[], %s::bigint[]) AS w(document_id, generation) ON w.document_id = c.document_id
+WHERE c.generation >= w.generation
+"""
 
 # A document's own text, in reading order. The id ends in "#index", and the index is read as a number so 10 follows 9.
 DOCUMENT_PASSAGES = """

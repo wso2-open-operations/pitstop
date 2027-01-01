@@ -27,7 +27,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
@@ -83,6 +83,7 @@ from indexing.vectorstore import (
     SearchResult,
     claim_generation,
     clear_index_error,
+    completed_index_jobs,
     delete_document,
     document_exists,
     clear_stale_index_job,
@@ -92,9 +93,12 @@ from indexing.vectorstore import (
     get_index_error,
     is_current_generation,
     is_index_job_stale,
+    index_totals,
+    interrupted_index_jobs,
     list_document_ids,
     record_document_source_if_absent,
     save_index_error,
+    running_index_jobs,
     search,
     start_index_job,
     store_chunks_if_current,
@@ -633,7 +637,7 @@ async def ingest_drive_link(body: IngestDriveLinkRequest) -> dict:
 
         return {
             "status": "indexing", "title": title or urlparse(body.driveLink).hostname or body.driveLink,
-            "documentId": document_id, "fileType": "webpage",
+            "documentId": document_id, "fileType": "webpage", "generation": generation,
         }
 
     lookup_started = time.monotonic()
@@ -678,6 +682,7 @@ async def ingest_drive_link(body: IngestDriveLinkRequest) -> dict:
         "title": title,
         "documentId": document_id,
         "fileType": "reference" if body.displayLink else info.extension,
+        "generation": generation,
     }
 
 
@@ -690,6 +695,51 @@ def list_documents_endpoint() -> dict:
         logger.exception("Failed to list indexed documents")
         raise HTTPException(status_code=500, detail="Could not list indexed documents.") from error
     return {"documentIds": sorted(document_ids)}
+
+
+@app.get("/index-stats")
+def index_stats_endpoint() -> dict:
+    """How big the index is and how fast this service embeds (`workers` is how many documents THIS copy indexes at once), so the
+    backend can tell an admin roughly how long indexing everything again will take. Read-only."""
+    try:
+        documents, chunks = index_totals()
+    except Exception as error:  # noqa: BLE001 - surfaced to the caller as a 500
+        logger.exception("Failed to read the index totals")
+        raise HTTPException(status_code=500, detail="Could not read the index totals.") from error
+    return {
+        "documents": documents,
+        "chunks": chunks,
+        "embedSpacingSeconds": EMBED_REQUEST_SPACING_SECONDS,
+        "workers": MAX_CONCURRENT_INDEX_JOBS,
+        # This service notes when a version was really stored, so a run can tell a lost job from a finished one. An older one says nothing.
+        "completions": True,
+    }
+
+
+class RunningDocumentsRequest(BaseModel):
+    documentIds: list[Annotated[str, Field(pattern=r"^[0-9]+$", max_length=20)]] = Field(max_length=200)
+    # For each document, the generation its job was given when it was accepted (the answer to /ingest-drive-link): asks whether
+    # that job, or a later one, has stored its version.
+    generations: dict[
+        Annotated[str, Field(pattern=r"^[0-9]+$", max_length=20)],
+        Annotated[int, Field(strict=True, ge=1, le=9223372036854775807)],
+    ] = Field(default_factory=dict, max_length=200)
+
+
+@app.post("/documents/running")
+def running_documents_endpoint(body: RunningDocumentsRequest) -> dict:
+    """Which of the given documents have an index job running right now, which had one that died (the service restarted or ran
+    out of memory mid-job, so it will never finish), and which have really stored the version their job was meant to. An indexed
+    document stays indexed while it is indexed again, so its status alone can't say when that has finished or that it was cut
+    short; this can. Read-only."""
+    try:
+        running = running_index_jobs(body.documentIds, INDEX_STALE_AFTER_SECONDS)
+        interrupted = interrupted_index_jobs(body.documentIds, INDEX_STALE_AFTER_SECONDS, body.generations)
+        completed = completed_index_jobs(body.generations)
+    except Exception as error:  # noqa: BLE001 - surfaced to the caller as a 500
+        logger.exception("Failed to check which documents are being indexed")
+        raise HTTPException(status_code=500, detail="Could not check which documents are being indexed.") from error
+    return {"running": sorted(running), "interrupted": sorted(interrupted), "completed": sorted(completed)}
 
 
 @app.delete(
