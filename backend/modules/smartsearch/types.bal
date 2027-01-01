@@ -17,6 +17,8 @@
 import pitstop.database;
 import pitstop.types;
 
+import ballerina/time;
+
 # One matching document chunk found by search.
 #
 # + content - The matching chunk's text
@@ -176,6 +178,7 @@ public type StatusOrder "newest"|"oldest";
 # + pageHidden - True when the page it is on, or a page above that, is hidden
 # + status - Where this item stands
 # + failureReason - Why it failed, when status is "failed"
+# + indexedAt - When it was last indexed, in Unix seconds, when it has been
 public type BackfillStatusItem record {|
     int contentId;
     string description;
@@ -187,6 +190,7 @@ public type BackfillStatusItem record {|
     boolean pageHidden = false;
     BackfillStatus status;
     string? failureReason;
+    int? indexedAt = ();
 |};
 
 # A page of the admin bulk-index status list.
@@ -197,6 +201,7 @@ public type BackfillStatusItem record {|
 # + totalCount - How many items match in total
 # + countIsApproximate - True if totalCount/totalPages are an upper bound, not exact - see getBackfillStatusList
 # + running - True if an "index everything" run is currently active
+# + reindex - How far an active "re-index everything" run has got, when that is what is running
 public type BackfillStatusResult record {|
     BackfillStatusItem[] items;
     int page;
@@ -204,6 +209,97 @@ public type BackfillStatusResult record {|
     int totalCount;
     boolean countIsApproximate;
     boolean running;
+    ReindexProgress? reindex = ();
+|};
+
+# How far a "re-index everything" run has got.
+#
+# + total - How many items it set out to index again
+# + done - How many it has finished and confirmed
+# + failed - How many it could not finish or confirm
+# + stopping - True once an admin asked it to stop, while it finishes what is already being indexed
+public type ReindexProgress record {|
+    int total;
+    int done;
+    int failed;
+    boolean stopping;
+|};
+
+# What indexing everything again would involve, for the admin's confirmation.
+#
+# + itemsToReindex - How many items it would index again
+# + estimatedMinutes - At least how long it would take, in minutes, when that can be worked out
+# + running - True if an "index everything" run of any kind is already active
+public type ReindexEstimate record {|
+    int itemsToReindex;
+    int? estimatedMinutes;
+    boolean running;
+|};
+
+# The result of asking to index everything again.
+#
+# + started - False when nothing was started, with the reason why
+# + reason - Why nothing was started, in words for the admin
+# + items - How many items the run set out to index again
+public type ReindexStartResult record {|
+    boolean started;
+    string? reason = ();
+    int items = 0;
+|};
+
+# What to do about an item that was sent to be indexed again, from what the search service says about it.
+public type ReindexVerdict "done"|"interrupted"|"gave_up"|"waiting"|"check"|"lost";
+
+# What the search service says about its size and speed.
+#
+# + documents - How many documents have indexed pieces
+# + chunks - How many pieces there are in all
+# + embedSpacingSeconds - How long it waits between two pieces it sends to be embedded
+# + workers - How many documents it indexes at once
+# + completions - True when it records that a stored version was really stored, which a run needs to tell a lost job from a finished one
+type IndexTotals record {|
+    int documents;
+    int chunks;
+    decimal embedSpacingSeconds;
+    int workers;
+    boolean completions;
+|};
+
+# What the search service says about the documents asked about.
+#
+# + running - The ids being indexed right now
+# + interrupted - The ids whose job died (the service restarted or ran out of memory) and will never finish
+# + completed - The ids whose job, or a later one, really stored its version
+type RunningDocuments record {|
+    string[] running;
+    string[] interrupted = [];
+    string[] completed = [];
+|};
+
+# An item sent to be indexed again, and not yet finished.
+#
+# + contentId - The content's id
+# + sentAt - When it was sent
+# + generation - The number its job was given when the service accepted it
+# + previousIndexedAt - When it was confirmed indexed before the run, in Unix seconds, or nothing when it was not indexed
+type ReindexItem record {|
+    int contentId;
+    time:Utc sentAt;
+    int generation;
+    int? previousIndexedAt;
+|};
+
+# How sending one item went: accepted, turned away by the service (which saves why), left out because there is nothing to index,
+# or the service could not be reached.
+type ReindexSent "sent"|"refused"|"skipped"|"unreachable";
+
+# How sending one item went, and for one that was accepted, the number its job was given.
+#
+# + outcome - How it went
+# + generation - The number the service gave the job, when it was accepted
+type ReindexSendResult record {|
+    ReindexSent outcome;
+    int generation = 0;
 |};
 
 # What an active "index everything" run covers, so the status list can show what is still waiting to be sent.
@@ -214,6 +310,8 @@ public type BackfillStatusResult record {|
 # + submitted - How many items the run has sent so far
 # + retryFailed - True if the run retries failed content - those items already show as failed, so none are queued
 # + visibility - The visibility the run is limited to, when set
+# + reindexAll - True if this is the run that indexes everything again: nothing in it is queued, and its progress is kept in the database
+# + reindexOwner - For such a run, its name: the copy of the backend that runs it, and the shared row it belongs to
 type BulkRunScope record {|
     string? contentType;
     string? contentSubtype;
@@ -221,6 +319,8 @@ type BulkRunScope record {|
     int submitted;
     boolean retryFailed;
     VisibilityFilter? visibility;
+    boolean reindexAll = false;
+    string reindexOwner = "";
 |};
 
 # Result of trying to start an "index everything" run.

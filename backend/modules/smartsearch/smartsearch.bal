@@ -1151,7 +1151,8 @@ isolated function addBulkRunSubmitted(int count) {
 isolated function currentBulkRunScope() returns BulkRunScope? {
     lock {
         BulkRunScope? scope = activeBulkRun;
-        return scope is BulkRunScope && !scope.retryFailed ? scope.cloneReadOnly() : ();
+        // A run that retries failed items or indexes indexed items again queues nothing, so it is not a scope to list
+        return scope is BulkRunScope && !scope.retryFailed && !scope.reindexAll ? scope.cloneReadOnly() : ();
     }
 }
 
@@ -1449,14 +1450,22 @@ isolated function syncIndexedMarkers(string? userJwt = ()) {
 # + userJwt - The admin's login token, forwarded so the service can check it
 # + visibilityFilter - Only include content with this visibility, when set
 # + sort - Which end to start from: the latest content first, or the oldest first (the order a run indexes in)
+# + indexedFrom - Unix seconds: only what was indexed at or after this, when set
+# + indexedBefore - Unix seconds: only what was indexed before this, or never, when set
 # + return - A page of results, or an error
 public isolated function getBackfillStatusList(string? contentType, string? contentSubtype,
         BackfillStatus? statusFilter, int page, int count, string? userJwt = (),
-        VisibilityFilter? visibilityFilter = (), StatusOrder sort = "oldest") returns BackfillStatusResult|error {
+        VisibilityFilter? visibilityFilter = (), StatusOrder sort = "oldest", int? indexedFrom = (),
+        int? indexedBefore = ()) returns BackfillStatusResult|error {
     // In the background: the list is read from the database and never waits on the search service. A newly confirmed item shows from the next load.
     _ = start syncIndexedMarkers(userJwt);
     BackfillStatusResult result = check getBackfillStatusPage(contentType, contentSubtype, statusFilter, page, count,
-            visibilityFilter, sort);
+            visibilityFilter, sort, indexedFrom, indexedBefore);
+    // The shared run is the same whichever copy of the backend answers, so the screen never disagrees with itself.
+    result.reindex = currentReindexProgress();
+    if result.reindex is ReindexProgress {
+        result.running = true;
+    }
     // Only a missing page link is lost if this fails - the list itself is still right.
     map<string>|error routePaths = database:getContentRoutePaths(
             from BackfillStatusItem item in result.items select item.contentId);
@@ -1512,10 +1521,12 @@ isolated function keepItemsMatchingVisibility(BackfillStatusItem[] items, map<da
 # + count - How many items per page
 # + visibilityFilter - Only include content with this visibility, when set
 # + sort - Which end to start from: the latest content first, or the oldest first
+# + indexedFrom - Unix seconds: only what was indexed at or after this, when set. Not used for the in-progress and queued lists
+# + indexedBefore - Unix seconds: only what was indexed before this, or never, when set. Not used for those either
 # + return - A page of results, or an error
 isolated function getBackfillStatusPage(string? contentType, string? contentSubtype,
         BackfillStatus? statusFilter, int page, int count, VisibilityFilter? visibilityFilter = (),
-        StatusOrder sort = "oldest") returns BackfillStatusResult|error {
+        StatusOrder sort = "oldest", int? indexedFrom = (), int? indexedBefore = ()) returns BackfillStatusResult|error {
     int effectiveCount = count;
     if effectiveCount < 1 {
         effectiveCount = 1;
@@ -1590,13 +1601,13 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
         : "all";
     string visibility = listVisibility ?: "";
     int totalCount = check database:getSmartSearchContentStatusCount(listContentType, listContentSubtype, bucket,
-            visibility);
+            visibility, indexedFrom, indexedBefore);
     int totalPages = totalCount == 0 ? 1 : ((totalCount - 1) / effectiveCount) + 1;
     int effectivePage = requestedPage > totalPages ? totalPages : requestedPage;
     int offsetRows = (effectivePage - 1) * effectiveCount;
 
     database:ContentIndexStatus[] rows = check database:getSmartSearchContentStatus(listContentType,
-            listContentSubtype, bucket, offsetRows, effectiveCount, visibility, sort == "newest");
+            listContentSubtype, bucket, offsetRows, effectiveCount, visibility, sort == "newest", indexedFrom, indexedBefore);
     // A run limited to one visibility only queues content that has it, so each row's visibility is needed to label it.
     VisibilityFilter? runVisibility = scope is BulkRunScope ? scope.visibility : ();
     map<database:ContentHiddenState> runStates = {};
@@ -1621,7 +1632,8 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
             contentSubtype: row.contentSubtype,
             contentLink: row.contentLink,
             status,
-            failureReason: rowReason is string ? adminFailureReason(rowReason) : ()
+            failureReason: rowReason is string ? adminFailureReason(rowReason) : (),
+            indexedAt: row.indexedAt
         });
     }
 
@@ -1844,6 +1856,10 @@ isolated function waitForIngestQuota(string userEmail) returns boolean {
 # + return - Whether a run actually started - false if one was already active
 public isolated function startBulkIndex(http:RequestContext ctx, string? contentType, string? contentSubtype,
         int? maxCount, boolean retryFailed = false, VisibilityFilter? visibility = ()) returns BulkIndexStartResult {
+    // Indexing everything again is going, in this copy or another: this would work on the same items at the same time.
+    if reindexRunIsLive() {
+        return {started: false};
+    }
     if !tryStartBulkIndexRun(contentType, contentSubtype, maxCount, retryFailed, visibility) {
         return {started: false};
     }
@@ -2282,8 +2298,8 @@ isolated function driveConnectionWorks(int[] skipIds) returns boolean {
 # gone. Every copy of the backend runs this; each item is claimed before it's checked, so only one copy checks it each
 # period.
 isolated function refreshChangedSources() {
-    // A bulk run is already sending work to the search service
-    if isBulkIndexRunning() {
+    // A bulk run is already sending work to the search service, here or in another copy
+    if isBulkIndexRunning() || reindexRunIsLive() {
         return;
     }
     database:SourceCheckCandidate[]|error candidates =

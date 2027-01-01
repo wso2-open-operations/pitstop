@@ -245,3 +245,53 @@ const int INDEX_MARK_SYNC_INTERVAL_SECONDS = 30;
 
 // How long one status check of the background marker sync may take before it gives up
 const decimal STATUS_CHECK_TIMEOUT_SECONDS = 15;
+
+// ---- Indexing everything again (reindex.bal)
+
+// The search service works on three at a time. Using two leaves one free, so an admin's own edit never waits behind this run.
+const int REINDEX_MAX_IN_FLIGHT = 2;
+
+// How often the items in progress are looked at.
+const decimal REINDEX_POLL_SECONDS = 10;
+
+// The longest one item is waited for while it runs. The same half hour as a reservation for a stuck job (BACKFILL_RESERVATION_TTL_SECONDS).
+const decimal REINDEX_ITEM_MAX_WAIT_SECONDS = 1800;
+
+// An item that is not running, has stored nothing and has no failure for this long was lost: a job starts as soon as one of the service's
+// three workers is free, and a run uses two. A round number, far longer than a busy service takes to start a job.
+const decimal REINDEX_LOST_AFTER_SECONDS = 600;
+
+// When the search service can't be reached (it is restarting, say), the run waits this long and tries the same item again,
+// and gives up after this many failed contacts in a row: ten half-minutes, five minutes, about as long as a restart takes.
+const decimal REINDEX_CONTACT_RETRY_SECONDS = 30;
+
+const int REINDEX_MAX_CONTACT_FAILURES = 10;
+
+// A run whose copy of the backend has given no sign of life for this long is over, and another run may start. A copy gives one every few
+// seconds, except while it waits on a call: up to five minutes for the lock an admin's edit may hold, then up to five for its own call
+// (the timeout of the call that indexes an item). A round number, half as long again as that.
+const int REINDEX_RUN_STALE_SECONDS = 900;
+
+// How many rows are read from the database at a time, for sending and for counting.
+const int REINDEX_PAGE_SIZE = 50;
+
+const int REINDEX_COUNT_PAGE_SIZE = 500;
+
+// What the admin is told when a run cannot start.
+const string REINDEX_ALREADY_RUNNING = "An indexing run is already going. Wait for it to finish.";
+
+const string REINDEX_NOTHING_DUE = "There is nothing that can be indexed.";
+
+const string REINDEX_SERVICE_NOT_READY = "The search service could not be reached, or it does not have its latest update yet. Try again once it is deployed.";
+
+const string REINDEX_DATABASE_NOT_READY = "Could not start right now. If this keeps happening, the database may not have its update for this yet (the smart_search_reindex_run table).";
+
+// Why an item that could not be indexed again is listed under Unindexed Content.
+const string REINDEX_INTERRUPTED_REASON = "Indexing was cut short because the search service restarted. Use Retry.";
+
+const string REINDEX_LOST_REASON = "Indexing this again was lost and nothing came of it (the search service may have restarted). Use Retry.";
+
+const string REINDEX_NOT_CONFIRMED_REASON = "Indexing again took too long to confirm. Use Retry if this still shows the old wording.";
+
+// Added to a reason when the old entry of the item could not be removed.
+const string REINDEX_OLD_ENTRY_KEPT_SUFFIX = " Its old entry could not be removed, so it may still show the old wording.";

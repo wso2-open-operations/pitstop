@@ -654,3 +654,20 @@ CREATE TABLE IF NOT EXISTS `home_page_banner` (
   PRIMARY KEY (`id`),
   CONSTRAINT `home_page_banner_single_row` CHECK (`id` = 1)
 );
+
+-- A run of indexing everything again: one row that every copy of the backend shares, so only one run goes at a time, whichever copy
+-- was asked, and every copy shows the same progress and can stop it. A run whose copy stopped giving a sign of life is treated as over.
+CREATE TABLE IF NOT EXISTS `smart_search_reindex_run` (
+  `id` tinyint NOT NULL DEFAULT 1 COMMENT 'Always 1: there is at most one run',
+  `active` tinyint(1) NOT NULL DEFAULT 0 COMMENT 'Whether a run is going',
+  `owner` varchar(64) DEFAULT NULL COMMENT 'Which copy of the backend is running it',
+  `started_at` bigint DEFAULT NULL COMMENT 'When the run began, in Unix seconds',
+  `total` int NOT NULL DEFAULT 0 COMMENT 'How many items the run set out to index',
+  `done` int NOT NULL DEFAULT 0 COMMENT 'How many it has finished and confirmed',
+  `failed` int NOT NULL DEFAULT 0 COMMENT 'How many it could not finish',
+  `stop_requested` tinyint(1) NOT NULL DEFAULT 0 COMMENT 'Whether an admin asked it to stop',
+  `heartbeat_at` timestamp NULL DEFAULT NULL COMMENT 'Last sign of life of the copy running it',
+  PRIMARY KEY (`id`),
+  CONSTRAINT `smart_search_reindex_run_single_row` CHECK (`id` = 1)
+);
+INSERT IGNORE INTO `smart_search_reindex_run` (`id`, `active`) VALUES (1, 0);

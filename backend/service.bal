@@ -2307,6 +2307,68 @@ service http:InterceptableService / on new http:Listener(9090) {
         return smartsearch:startBulkIndex(ctx, contentType, contentSubtype, maxCount, retryFailed, visibility);
     }
 
+    # What indexing everything again would involve: how many items, and at least how long.
+    #
+    # + ctx - Request context
+    # + return - The numbers, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
+    resource function get smart\-search/reindex\-estimate(http:RequestContext ctx)
+        returns smartsearch:ReindexEstimate|http:Forbidden|http:NotFound|http:InternalServerError {
+
+        if !smartsearch:isSmartSearchEnabled() {
+            return http:NOT_FOUND;
+        }
+        http:Forbidden|http:InternalServerError? authError = authorization:checkAdminAccess(ctx);
+        if authError is http:Forbidden|http:InternalServerError {
+            return authError;
+        }
+
+        smartsearch:ReindexEstimate|error result = smartsearch:getReindexEstimate();
+        if result is error {
+            log:printError(constants:SMART_SEARCH_ERROR, result);
+            return <http:InternalServerError>{
+                body: {message: constants:SMART_SEARCH_ERROR}
+            };
+        }
+        return result;
+    }
+
+    # Indexes everything that can be indexed again, in the background, so titles and text that changed since are read fresh:
+    # what is indexed, what is not indexed yet and what failed. Each item is written over its old copy, so search keeps working.
+    #
+    # + ctx - Request context
+    # + return - Whether it started and why not, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
+    resource function post smart\-search/reindex\-all(http:RequestContext ctx)
+        returns smartsearch:ReindexStartResult|http:Forbidden|http:NotFound|http:InternalServerError {
+
+        if !smartsearch:isSmartSearchEnabled() {
+            return http:NOT_FOUND;
+        }
+        http:Forbidden|http:InternalServerError? authError = authorization:checkAdminAccess(ctx);
+        if authError is http:Forbidden|http:InternalServerError {
+            return authError;
+        }
+
+        string|error requestedBy = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        return smartsearch:startReindexAll(requestedBy is string ? requestedBy : ());
+    }
+
+    # Asks a running "re-index everything" to stop sending more. What is already being indexed finishes.
+    #
+    # + ctx - Request context
+    # + return - Whether there was such a run to stop, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
+    resource function post smart\-search/reindex\-stop(http:RequestContext ctx)
+        returns record {|boolean stopping;|}|http:Forbidden|http:NotFound|http:InternalServerError {
+
+        if !smartsearch:isSmartSearchEnabled() {
+            return http:NOT_FOUND;
+        }
+        http:Forbidden|http:InternalServerError? authError = authorization:checkAdminAccess(ctx);
+        if authError is http:Forbidden|http:InternalServerError {
+            return authError;
+        }
+        return {stopping: smartsearch:requestReindexStop()};
+    }
+
     # Lists content with its indexing status, for the admin bulk-index status page.
     #
     # + ctx - Request context
@@ -2315,13 +2377,15 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + status - Only include items in this status, when set
     # + visibility - Only include content that is hidden (switched off or on a hidden page) or published, when set
     # + sort - "newest" for the latest content first; "oldest" (the default) is the order an index run works in
+    # + indexedFrom - Only content indexed at or after this time (Unix seconds), when set
+    # + indexedBefore - Only content indexed before this time (Unix seconds), or not indexed at all, when set
     # + page - Which page to return (1-based)
     # + count - How many items per page, capped at 100
     # + return - A page of results, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
     resource function get smart\-search/backfill\-status(http:RequestContext ctx, string? contentType = (),
             string? contentSubtype = (), smartsearch:BackfillStatus? status = (),
-            smartsearch:VisibilityFilter? visibility = (), smartsearch:StatusOrder sort = "oldest", int page = 1,
-            int count = 20)
+            smartsearch:VisibilityFilter? visibility = (), smartsearch:StatusOrder sort = "oldest",
+            int? indexedFrom = (), int? indexedBefore = (), int page = 1, int count = 20)
         returns smartsearch:BackfillStatusResult|http:Forbidden|http:NotFound|http:InternalServerError {
 
         if !smartsearch:isSmartSearchEnabled() {
@@ -2334,7 +2398,7 @@ service http:InterceptableService / on new http:Listener(9090) {
 
         smartsearch:BackfillStatusResult|error result =
             smartsearch:getBackfillStatusList(contentType, contentSubtype, status, page, count,
-                    smartsearch:userJwtOf(ctx), visibility, sort);
+                    smartsearch:userJwtOf(ctx), visibility, sort, indexedFrom, indexedBefore);
         if result is error {
             log:printError(constants:SMART_SEARCH_ERROR, result);
             return <http:InternalServerError>{

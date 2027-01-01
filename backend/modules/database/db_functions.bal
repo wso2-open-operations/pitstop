@@ -370,13 +370,15 @@ public isolated function getSmartSearchBackfillCandidates(string? contentType, s
 # + pageSize - How many rows to fetch
 # + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
 # + newestFirst - Newest content first; otherwise oldest first, which is the order an index run works in
+# + indexedFrom - Unix seconds: only what was indexed at or after this, when set
+# + indexedBefore - Unix seconds: only what was indexed before this, or never, when set
 # + return - Matching content, or an error
 public isolated function getSmartSearchContentStatus(string? contentType, string? contentSubtype, string bucket,
-        int offsetRows, int pageSize, string visibility = "", boolean newestFirst = false)
-        returns ContentIndexStatus[]|error {
+        int offsetRows, int pageSize, string visibility = "", boolean newestFirst = false, int? indexedFrom = (),
+        int? indexedBefore = ()) returns ContentIndexStatus[]|error {
     stream<ContentIndexStatus, sql:Error?> resultStream = dbClient->query(
             getSmartSearchContentStatusQuery(contentType, contentSubtype, bucket, offsetRows, pageSize, visibility,
-                newestFirst));
+                newestFirst, indexedFrom, indexedBefore));
     return from ContentIndexStatus result in resultStream
         select result;
 }
@@ -387,10 +389,122 @@ public isolated function getSmartSearchContentStatus(string? contentType, string
 # + contentSubtype - Filter by content subtype, when set
 # + bucket - Which status bucket to narrow down to - see smartSearchStatusBucketCondition
 # + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
+# + indexedFrom - Unix seconds: only what was indexed at or after this, when set
+# + indexedBefore - Unix seconds: only what was indexed before this, or never, when set
 # + return - The count, or an error
 public isolated function getSmartSearchContentStatusCount(string? contentType, string? contentSubtype, string bucket,
-        string visibility = "") returns int|error {
-    return dbClient->queryRow(getSmartSearchContentStatusCountQuery(contentType, contentSubtype, bucket, visibility));
+        string visibility = "", int? indexedFrom = (), int? indexedBefore = ()) returns int|error {
+    return dbClient->queryRow(getSmartSearchContentStatusCountQuery(contentType, contentSubtype, bucket, visibility,
+            indexedFrom, indexedBefore));
+}
+
+# The database's own clock, in Unix seconds.
+#
+# + return - The time, or an error
+public isolated function getDatabaseClock() returns int|error {
+    return dbClient->queryRow(getDatabaseClockQuery());
+}
+
+# Take the shared run of indexing everything again, unless one is going. Every copy of the backend asks the same row.
+#
+# + owner - Which copy of the backend is asking
+# + startedAt - When the run begins, in Unix seconds
+# + total - How many items it sets out to index
+# + staleAfterSeconds - How long without a sign of life before a run is taken as over
+# + return - True if this copy now has it, false if a run is going, or an error (for instance the table is not there yet)
+public isolated function claimReindexRun(string owner, int startedAt, int total, int staleAfterSeconds)
+        returns boolean|error {
+    _ = check dbClient->execute(ensureReindexRunRowQuery());
+    sql:ExecutionResult result = check dbClient->execute(claimReindexRunQuery(owner, startedAt, total, staleAfterSeconds));
+    int? changed = result.affectedRowCount;
+    return changed is int && changed == 1;
+}
+
+# A sign of life of the copy that runs the shared run.
+#
+# + owner - Which copy of the backend is running it
+# + return - False if this copy no longer owns the run (it was taken over after a long silence), or an error
+public isolated function heartbeatReindexRun(string owner) returns boolean|error {
+    sql:ExecutionResult result = check dbClient->execute(heartbeatReindexRunQuery(owner));
+    int? changed = result.affectedRowCount;
+    if changed is int && changed >= 1 {
+        return true;
+    }
+    // Some drivers count only the rows whose values changed, and a sign of life in the same second as the last one changes none:
+    // so when nothing was counted, ask whether the run is still this copy's instead of taking that for a loss.
+    int owned = check dbClient->queryRow(isReindexRunOwnerQuery(owner));
+    return owned == 1;
+}
+
+# Add to how far the shared run has got.
+#
+# + owner - Which copy of the backend is running it
+# + done - How many items were just finished and confirmed
+# + failed - How many were just found not to have finished
+# + return - Error, if any
+public isolated function addReindexRunProgress(string owner, int done, int failed) returns error? {
+    _ = check dbClient->execute(addReindexRunProgressQuery(owner, done, failed));
+}
+
+# Ask the shared run to stop.
+#
+# + staleAfterSeconds - How long without a sign of life before a run is taken as over
+# + return - True if a run was going to be asked, or an error
+public isolated function stopReindexRun(int staleAfterSeconds) returns boolean|error {
+    sql:ExecutionResult result = check dbClient->execute(stopReindexRunQuery(staleAfterSeconds));
+    int? changed = result.affectedRowCount;
+    return changed is int && changed >= 1;
+}
+
+# End the shared run, for the copy that runs it.
+#
+# + owner - Which copy of the backend is running it
+# + return - Error, if any
+public isolated function finishReindexRun(string owner) returns error? {
+    _ = check dbClient->execute(finishReindexRunQuery(owner));
+}
+
+# Where the shared run stands.
+#
+# + staleAfterSeconds - How long without a sign of life before a run is taken as over
+# + return - The state, or an error (for instance the table is not there yet)
+public isolated function getReindexRunState(int staleAfterSeconds) returns ReindexRunState|error {
+    return dbClient->queryRow(getReindexRunStateQuery(staleAfterSeconds));
+}
+
+# Get the next content to index again, lowest id first: whatever the run has not done yet, indexed or not.
+#
+# + afterContentId - Only ids higher than this - 0 to start from the beginning
+# + startedAt - When the run began, in Unix seconds
+# + pageSize - How many rows to return
+# + return - The rows, or an error
+public isolated function getReindexCandidates(int afterContentId, int startedAt, int pageSize)
+        returns ReindexCandidate[]|error {
+    stream<ReindexCandidate, sql:Error?> resultStream =
+            dbClient->query(getReindexCandidatesQuery(afterContentId, startedAt, pageSize));
+    return from ReindexCandidate row in resultStream
+        select row;
+}
+
+# Claim one indexed content item for being indexed again, if the run has not done it yet.
+#
+# + contentId - The content
+# + startedAt - When the run began, in Unix seconds
+# + return - True if this call claimed it, false if it was already done (or gone), or an error
+public isolated function claimReindexItem(int contentId, int startedAt) returns boolean|error {
+    sql:ExecutionResult result = check dbClient->execute(claimReindexItemQuery(contentId, startedAt));
+    int? changed = result.affectedRowCount;
+    return changed is int && changed == 1;
+}
+
+# Give a claimed item back, with the indexed time it had, because it could not be sent after all.
+#
+# + contentId - The content
+# + previousIndexedAt - The time it was last indexed before it was claimed, in Unix seconds
+# + startedAt - When the run began, in Unix seconds
+# + return - Error, if any
+public isolated function releaseReindexClaim(int contentId, int previousIndexedAt, int startedAt) returns error? {
+    _ = check dbClient->execute(releaseReindexClaimQuery(contentId, previousIndexedAt, startedAt));
 }
 
 # Get content that failed to index.

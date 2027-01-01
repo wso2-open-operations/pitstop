@@ -1485,8 +1485,8 @@ isolated function smartSearchStatusBucketCondition(string bucket) returns sql:Pa
 # + newestFirst - Newest content first; otherwise oldest first, which is the order an index run works in
 # + return - SQL parameterized query
 isolated function getSmartSearchContentStatusQuery(string? contentType, string? contentSubtype, string bucket,
-        int offsetRows, int pageSize, string visibility = "", boolean newestFirst = false)
-        returns sql:ParameterizedQuery {
+        int offsetRows, int pageSize, string visibility = "", boolean newestFirst = false, int? indexedFrom = (),
+        int? indexedBefore = ()) returns sql:ParameterizedQuery {
     sql:ParameterizedQuery query = `
         SELECT
             c.content_id,
@@ -1495,7 +1495,8 @@ isolated function getSmartSearchContentStatusQuery(string? contentType, string? 
             c.content_sub_type,
             c.content_link,
             CASE WHEN c.smart_search_indexed_at IS NOT NULL THEN 'yes' ELSE NULL END AS indexed_flag,
-            f.error_message AS failure_reason
+            f.error_message AS failure_reason,
+            CAST(UNIX_TIMESTAMP(c.smart_search_indexed_at) AS SIGNED) AS indexed_at
         FROM
             content c
         LEFT JOIN
@@ -1509,7 +1510,8 @@ isolated function getSmartSearchContentStatusQuery(string? contentType, string? 
     if contentSubtype is string {
         query = sql:queryConcat(query, ` AND c.content_sub_type = ${contentSubtype}`);
     }
-    query = sql:queryConcat(query, smartSearchStatusBucketCondition(bucket), smartSearchVisibilityCondition(visibility));
+    query = sql:queryConcat(query, smartSearchStatusBucketCondition(bucket), smartSearchVisibilityCondition(visibility),
+            smartSearchIndexedCondition(indexedFrom, indexedBefore));
     sql:ParameterizedQuery orderClause = newestFirst ? ` ORDER BY c.content_id DESC` : ` ORDER BY c.content_id`;
     return sql:queryConcat(query, orderClause, ` LIMIT ${pageSize} OFFSET ${offsetRows}`);
 }
@@ -1522,7 +1524,7 @@ isolated function getSmartSearchContentStatusQuery(string? contentType, string? 
 # + visibility - Which visibility to narrow down to - see smartSearchVisibilityCondition
 # + return - SQL parameterized query
 isolated function getSmartSearchContentStatusCountQuery(string? contentType, string? contentSubtype, string bucket,
-        string visibility = "") returns sql:ParameterizedQuery {
+        string visibility = "", int? indexedFrom = (), int? indexedBefore = ()) returns sql:ParameterizedQuery {
     sql:ParameterizedQuery query = `
         SELECT COUNT(*)
         FROM content c
@@ -1535,8 +1537,163 @@ isolated function getSmartSearchContentStatusCountQuery(string? contentType, str
     if contentSubtype is string {
         query = sql:queryConcat(query, ` AND c.content_sub_type = ${contentSubtype}`);
     }
-    return sql:queryConcat(query, smartSearchStatusBucketCondition(bucket), smartSearchVisibilityCondition(visibility));
+    return sql:queryConcat(query, smartSearchStatusBucketCondition(bucket), smartSearchVisibilityCondition(visibility),
+            smartSearchIndexedCondition(indexedFrom, indexedBefore));
 }
+
+# The extra WHERE condition for when an item was last indexed. "From" keeps what was indexed at or after that time. "Before" keeps what was
+# indexed earlier, and also what was never indexed, since that is not up to date either.
+#
+# + indexedFrom - Unix seconds: only what was indexed at or after this, when set
+# + indexedBefore - Unix seconds: only what was indexed before this, or never, when set
+# + return - SQL parameterized query, empty when neither is set
+isolated function smartSearchIndexedCondition(int? indexedFrom, int? indexedBefore) returns sql:ParameterizedQuery {
+    sql:ParameterizedQuery condition = ``;
+    if indexedFrom is int {
+        condition = sql:queryConcat(condition, ` AND c.smart_search_indexed_at >= FROM_UNIXTIME(${indexedFrom})`);
+    }
+    if indexedBefore is int {
+        condition = sql:queryConcat(condition,
+                ` AND (c.smart_search_indexed_at IS NULL OR c.smart_search_indexed_at < FROM_UNIXTIME(${indexedBefore}))`);
+    }
+    return condition;
+}
+
+# Query that makes sure the single row of the shared run exists.
+#
+# + return - SQL parameterized query
+isolated function ensureReindexRunRowQuery() returns sql:ParameterizedQuery => `
+    INSERT IGNORE INTO smart_search_reindex_run (id, active) VALUES (1, 0)
+`;
+
+# Query that takes the shared run for one copy of the backend, but only if no run is going, or the one that was going has given no
+# sign of life for the given number of seconds. One row changes for whoever wins, and none for whoever loses.
+#
+# + owner - Which copy of the backend is asking
+# + startedAt - When the run begins, in Unix seconds
+# + total - How many items it sets out to index
+# + staleAfterSeconds - How long without a sign of life before a run is taken as over
+# + return - SQL parameterized query
+isolated function claimReindexRunQuery(string owner, int startedAt, int total, int staleAfterSeconds)
+        returns sql:ParameterizedQuery => `
+    UPDATE smart_search_reindex_run
+    SET active = 1, owner = ${owner}, started_at = ${startedAt}, total = ${total}, done = 0, failed = 0,
+        stop_requested = 0, heartbeat_at = CURRENT_TIMESTAMP
+    WHERE id = 1 AND (active = 0 OR heartbeat_at IS NULL
+        OR heartbeat_at < DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ${staleAfterSeconds} SECOND))
+`;
+
+# Query for a sign of life of the copy that runs the shared run.
+#
+# + owner - Which copy of the backend is running it
+# + return - SQL parameterized query
+isolated function heartbeatReindexRunQuery(string owner) returns sql:ParameterizedQuery => `
+    UPDATE smart_search_reindex_run SET heartbeat_at = CURRENT_TIMESTAMP WHERE id = 1 AND owner = ${owner} AND active = 1
+`;
+
+# Query for whether this copy still owns the shared run.
+#
+# + owner - Which copy of the backend is asking
+# + return - SQL parameterized query
+isolated function isReindexRunOwnerQuery(string owner) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM smart_search_reindex_run WHERE id = 1 AND owner = ${owner} AND active = 1
+`;
+
+# Query that adds to how far the shared run has got, and is also a sign of life.
+#
+# + owner - Which copy of the backend is running it
+# + done - How many items were just finished and confirmed
+# + failed - How many were just found not to have finished
+# + return - SQL parameterized query
+isolated function addReindexRunProgressQuery(string owner, int done, int failed) returns sql:ParameterizedQuery => `
+    UPDATE smart_search_reindex_run
+    SET done = done + ${done}, failed = failed + ${failed}, heartbeat_at = CURRENT_TIMESTAMP
+    WHERE id = 1 AND owner = ${owner} AND active = 1
+`;
+
+# Query that asks the shared run to stop, when one is going.
+#
+# + staleAfterSeconds - How long without a sign of life before a run is taken as over
+# + return - SQL parameterized query
+isolated function stopReindexRunQuery(int staleAfterSeconds) returns sql:ParameterizedQuery => `
+    UPDATE smart_search_reindex_run SET stop_requested = 1
+    WHERE id = 1 AND active = 1 AND heartbeat_at >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ${staleAfterSeconds} SECOND)
+`;
+
+# Query that ends the shared run, for the copy that runs it.
+#
+# + owner - Which copy of the backend is running it
+# + return - SQL parameterized query
+isolated function finishReindexRunQuery(string owner) returns sql:ParameterizedQuery => `
+    UPDATE smart_search_reindex_run SET active = 0 WHERE id = 1 AND owner = ${owner}
+`;
+
+# Query for where the shared run stands.
+#
+# + staleAfterSeconds - How long without a sign of life before a run is taken as over
+# + return - SQL parameterized query
+isolated function getReindexRunStateQuery(int staleAfterSeconds) returns sql:ParameterizedQuery => `
+    SELECT
+        CAST(active = 1 AND heartbeat_at >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ${staleAfterSeconds} SECOND) AS SIGNED) AS live,
+        total, done, failed, CAST(stop_requested AS SIGNED) AS stop_requested
+    FROM smart_search_reindex_run WHERE id = 1
+`;
+
+# Query for the database's own clock, in Unix seconds, so a run's start is read the same way the times it compares against were written.
+#
+# + return - SQL parameterized query
+isolated function getDatabaseClockQuery() returns sql:ParameterizedQuery => `
+    SELECT CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP) AS SIGNED)
+`;
+
+# Query for the next content to index again, whether or not it is indexed now: everything not deleted that the run has not done yet,
+# which is what was last indexed before the run began, and what is not indexed at all (never tried, or failed).
+#
+# + afterContentId - Only ids higher than this - 0 to start from the beginning
+# + startedAt - When the run began, in Unix seconds
+# + pageSize - How many rows to return
+# + return - SQL parameterized query
+isolated function getReindexCandidatesQuery(int afterContentId, int startedAt, int pageSize)
+        returns sql:ParameterizedQuery => `
+    SELECT
+        content_id,
+        COALESCE(content_type, '') AS content_type,
+        content_sub_type,
+        COALESCE(content_link, '') AS content_link,
+        transcript_link,
+        CAST(UNIX_TIMESTAMP(smart_search_indexed_at) AS SIGNED) AS indexed_at
+    FROM content
+    WHERE is_deleted = false
+        AND (smart_search_indexed_at IS NULL OR smart_search_indexed_at < FROM_UNIXTIME(${startedAt}))
+        AND content_id > ${afterContentId}
+    ORDER BY content_id
+    LIMIT ${pageSize}
+`;
+
+# Query that claims one indexed content item for being indexed again, by moving the time it was indexed to now, but only if the
+# run has not done it yet. Whoever changes a row is the one that indexes it, so the same item is never indexed twice in a run.
+#
+# + contentId - The content
+# + startedAt - When the run began, in Unix seconds
+# + return - SQL parameterized query
+isolated function claimReindexItemQuery(int contentId, int startedAt) returns sql:ParameterizedQuery => `
+    UPDATE content SET smart_search_indexed_at = CURRENT_TIMESTAMP, updated_on = updated_on
+    WHERE content_id = ${contentId} AND is_deleted = false AND smart_search_indexed_at IS NOT NULL
+        AND smart_search_indexed_at < FROM_UNIXTIME(${startedAt})
+`;
+
+# Query that gives a claimed item back, with the indexed time it had, when it could not be sent after all. Only what is still as
+# the claim left it is given back: an item indexed by someone else since keeps its newer time.
+#
+# + contentId - The content
+# + previousIndexedAt - The time it was last indexed before it was claimed, in Unix seconds
+# + startedAt - When the run began, in Unix seconds
+# + return - SQL parameterized query
+isolated function releaseReindexClaimQuery(int contentId, int previousIndexedAt, int startedAt)
+        returns sql:ParameterizedQuery => `
+    UPDATE content SET smart_search_indexed_at = FROM_UNIXTIME(${previousIndexedAt}), updated_on = updated_on
+    WHERE content_id = ${contentId} AND smart_search_indexed_at >= FROM_UNIXTIME(${startedAt})
+`;
 
 # Query to get content that failed to index.
 #
