@@ -135,7 +135,7 @@ def raising(error):
 # ---- accepting a link downloads nothing
 
 
-def test_a_web_link_is_accepted_with_the_same_answer_shape_as_before_and_downloads_nothing(
+def test_a_web_link_is_accepted_with_the_same_answer_as_before_plus_its_generation_and_downloads_nothing(
     api, new_id, queued, fetches, stored
 ):
     document = new_id()
@@ -150,6 +150,8 @@ def test_a_web_link_is_accepted_with_the_same_answer_shape_as_before_and_downloa
         "title": "Customer story",
         "documentId": document,
         "fileType": "webpage",
+        # New: the number the job was given, so a caller can later ask whether that job stored its version.
+        "generation": before + 1,
     }
     assert fetches == []
     assert stored.generation(document) == before + 1

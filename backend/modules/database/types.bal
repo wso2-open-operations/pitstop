@@ -274,6 +274,45 @@ public type IndexingInfo record {|
     string? transcriptLink;
 |};
 
+# Where the shared run of indexing everything again stands.
+#
+# + live - 1 when a run is going and its copy has given a sign of life recently, 0 otherwise
+# + total - How many items it set out to index
+# + done - How many it has finished and confirmed
+# + failed - How many it could not finish
+# + stopRequested - 1 once an admin asked it to stop
+public type ReindexRunState record {|
+    int live;
+    int total;
+    int done;
+    int failed;
+    @sql:Column {name: "stop_requested"}
+    int stopRequested;
+|};
+
+# One content item to consider indexing again, with what is needed to tell whether it can be indexed and how it stood before.
+#
+# + contentId - Id of the content
+# + contentType - Type of the content, empty when it has none
+# + contentSubtype - Subtype of the content, when set
+# + contentLink - The content's link, empty when it has none
+# + transcriptLink - The content's transcript or info link, when set
+# + indexedAt - When it was last confirmed indexed, in Unix seconds, when it was (nothing when never tried, or failed): tells whether it had an entry
+public type ReindexCandidate record {|
+    @sql:Column {name: "content_id"}
+    int contentId;
+    @sql:Column {name: "content_type"}
+    string contentType;
+    @sql:Column {name: "content_sub_type"}
+    string? contentSubtype;
+    @sql:Column {name: "content_link"}
+    string contentLink;
+    @sql:Column {name: "transcript_link"}
+    string? transcriptLink;
+    @sql:Column {name: "indexed_at"}
+    int? indexedAt;
+|};
+
 # The Pitstop page one content item is on.
 #
 # + contentId - Id of the content
@@ -319,6 +358,7 @@ public type ContentHiddenState record {|
 # + contentLink - The content's link
 # + indexedFlag - Non-nil when confirmed indexed - a flag, not the timestamp itself
 # + failureReason - Why it failed, when it has
+# + indexedAt - When it was last indexed, in Unix seconds, when it has been
 public type ContentIndexStatus record {|
     @sql:Column {name: "content_id"}
     int contentId;
@@ -333,6 +373,8 @@ public type ContentIndexStatus record {|
     string? indexedFlag;
     @sql:Column {name: "failure_reason"}
     string? failureReason;
+    @sql:Column {name: "indexed_at"}
+    int? indexedAt;
 |};
 
 # Content that failed to index.
